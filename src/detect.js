@@ -8,20 +8,53 @@ export const FRAMEWORKS = {
   expo: { label: 'Expo (React Native)', dep: 'expo', platform: 'native' },
   nest: { label: 'NestJS', dep: '@nestjs/core', platform: 'server' },
   express: { label: 'Express', dep: 'express', platform: 'server' },
+  flutter: { label: 'Flutter', dep: 'flutter', platform: 'flutter' },
 }
 
 // Reads the target project and works out its framework (null if unknown) and package manager.
 export function readProject(cwd) {
   const pkgPath = path.join(cwd, 'package.json')
-  if (!fs.existsSync(pkgPath)) {
-    throw new Error(`No package.json in ${cwd}. Run cleanstart inside a Next.js, TanStack Start, Expo, NestJS or Express project.`)
+  const pubspec = readPubspec(path.join(cwd, 'pubspec.yaml'))
+  const pkg = fs.existsSync(pkgPath) ? JSON.parse(fs.readFileSync(pkgPath, 'utf8')) : null
+  if (!pkg && !pubspec) {
+    throw new Error(
+      `No package.json or pubspec.yaml in ${cwd}. Run cleanstart inside a Next.js, TanStack Start, Expo, NestJS, Express or Flutter project.`,
+    )
   }
-  const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'))
-  const deps = { ...pkg.dependencies, ...pkg.devDependencies }
-  let detected = Object.keys(FRAMEWORKS).filter((key) => deps[FRAMEWORKS[key].dep])
+  const deps = { ...pkg?.dependencies, ...pkg?.devDependencies }
+  let detected = Object.keys(FRAMEWORKS).filter((key) => usesFramework({ deps, pubspec }, key))
   // NestJS runs on Express, so a Nest project that lists express directly is still Nest.
   if (detected.includes('nest')) detected = detected.filter((key) => key !== 'express')
-  return { pkg, deps, detected, ...detectPackageManager(cwd), name: pkg.name ?? path.basename(cwd) }
+  return { pkg, pubspec, deps, detected, ...detectPackageManager(cwd), name: pkg?.name ?? pubspec?.name ?? path.basename(cwd) }
+}
+
+// Flutter is declared in pubspec.yaml; every other framework is in package.json.
+export function usesFramework({ deps, pubspec }, key) {
+  const { dep } = FRAMEWORKS[key]
+  return key === 'flutter' ? Boolean(pubspec?.deps.has(dep)) : Boolean(deps[dep])
+}
+
+// Reads the package name and dependency names from a pubspec; null when there is no file.
+function readPubspec(file) {
+  if (!fs.existsSync(file)) return null
+  const deps = new Set()
+  let name
+  let section = ''
+  let depth = null // indent of the dependency names, so nested keys like sdk: are skipped
+  for (const line of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
+    const key = /^(\s*)["']?(\w+)["']?\s*:\s*(.*)$/.exec(line)
+    if (!key) continue
+    const [, indent, word, value] = key
+    if (!indent) {
+      section = word
+      depth = null
+      if (word === 'name') name = value.replace(/\s+#.*$/, '').replace(/["']/g, '').trim()
+    } else if (section === 'dependencies') {
+      depth ??= indent.length
+      if (indent.length === depth) deps.add(word)
+    }
+  }
+  return { name, deps }
 }
 
 // Finds where source files and routes live for the chosen framework.
@@ -29,6 +62,11 @@ export function resolveLayout(cwd, framework, deps) {
   const has = (rel) => fs.existsSync(path.join(cwd, rel))
 
   if (framework === 'tanstack' || framework === 'express') return { srcDir: 'src', appDir: null }
+
+  if (framework === 'flutter') {
+    if (!has('lib')) throw new Error('Expected a Flutter source folder at lib/.')
+    return { srcDir: 'lib', appDir: null }
+  }
 
   if (framework === 'nest') {
     if (!has('src/main.ts')) throw new Error('Expected a NestJS entry file at src/main.ts.')

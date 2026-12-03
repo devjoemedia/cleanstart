@@ -4,11 +4,15 @@ import readline from 'node:readline/promises'
 import { execSync, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { FRAMEWORKS, pmCommands, readProject, resolveLayout } from './detect.js'
+import { FRAMEWORKS, pmCommands, readProject, resolveLayout, usesFramework } from './detect.js'
 import { copyTemplates, readJsonc, writeJson } from './files.js'
-import { askProjectDetails, jsString, lighten, readableOn, titleCase } from './prompts.js'
+import { askProjectDetails, dartColor, dartString, jsString, lighten, readableOn, titleCase } from './prompts.js'
 import {
+  patchAnalysisOptions,
+  patchAndroidManifest,
   patchAppJson,
+  patchFlutterApp,
+  patchFlutterScope,
   patchJestConfig,
   patchLayout,
   patchNativeLayout,
@@ -27,21 +31,22 @@ const pmKeys = Object.keys(pmCommands)
 
 const help = `
   cleanstart ${version}
-  Adds a clean, CMS-ready project structure to a Next.js, TanStack Start, Expo, NestJS or Express app.
+  Adds a clean, CMS-ready project structure to a Next.js, TanStack Start, Expo, NestJS, Express or Flutter app.
 
   Usage
     npx @devjoemedia/cleanstart [options]   run inside the project folder
 
   Options
     --framework <${frameworkKeys.join('|')}>   skip detection
-    --pm <${pmKeys.join('|')}>        package manager (asked if not given; default: detected)
+    --pm <${pmKeys.join('|')}>        package manager (asked if not given; default: detected; not used on Flutter)
     --example                       also add the menu example slice (type → data → hook → page → component,
-                                    or type → data → service → controller on an API)
+                                    or type → data → service → controller on an API,
+                                    or model → data → provider → screen → widgets on Flutter)
     --name <name>                   project name (asked if not given)
     --description <text>            one-line description
     --url <url>                     site URL (web only)
     --author <name>                 author for file headers (default: git user.name)
-    --color <hex>                   brand colour, e.g. #d2461a (web and Expo only)
+    --color <hex>                   brand colour, e.g. #d2461a (web, Expo and Flutter only)
     -y, --yes                       don't ask anything; use flags and defaults
     --cwd <dir>                     project folder (default: current folder)
     --dry-run                       show what would change, write nothing
@@ -58,6 +63,8 @@ const deps = {
   expo: ['@tanstack/react-query', 'lucide-react-native', 'react-native-svg'],
   nest: ['class-validator', 'class-transformer'],
   express: ['zod'],
+  // Major versions are pinned because the templates use Riverpod 3 APIs.
+  flutter: ['flutter_riverpod:^3.0.0', 'http:^1.2.0'],
 }
 const devDeps = {
   next: ['prettier'],
@@ -70,6 +77,8 @@ const devDeps = {
 // Template layers, applied in order. Each may hold src/ (→ source folder), root/ (→ project root) and app/ (→ routes).
 // client holds what every front end shares; an API's platform is already server, so the set drops the repeat.
 function layersFor(framework, example) {
+  // Dart shares no files with the TypeScript layers.
+  if (framework === 'flutter') return ['flutter', example ? 'example/flutter' : 'blank/flutter']
   const { platform } = FRAMEWORKS[framework]
   const side = platform === 'server' ? 'server' : 'client'
   const layers = ['shared', side, platform, framework]
@@ -112,18 +121,24 @@ export async function run(argv) {
   const dryRun = Boolean(values['dry-run'])
   const project = readProject(cwd)
   // --framework skips detection, so make sure the project really uses it (catches running in the wrong folder).
-  if (values.framework && !project.deps[FRAMEWORKS[values.framework].dep]) {
+  if (values.framework && !usesFramework(project, values.framework)) {
     const { label, dep } = FRAMEWORKS[values.framework]
-    throw new Error(`${cwd} is not a ${label} project (${dep} is not in package.json). Check you are in the right folder.`)
+    const manifest = values.framework === 'flutter' ? 'pubspec.yaml' : 'package.json'
+    throw new Error(`${cwd} is not a ${label} project (${dep} is not in ${manifest}). Check you are in the right folder.`)
   }
   const framework = values.framework ?? (await chooseFramework(project.detected))
+  const flutter = framework === 'flutter'
+  // A framework picked at the prompt still needs its own kind of project.
+  if (flutter ? !usesFramework(project, framework) : !project.pkg) {
+    throw new Error(`${cwd} is not a ${FRAMEWORKS[framework].label} project. Check you are in the right folder.`)
+  }
   const { srcDir, appDir } = resolveLayout(cwd, framework, project.deps)
   const { label, platform } = FRAMEWORKS[framework]
   const server = platform === 'server'
   const interactive = Boolean(process.stdin.isTTY) && !values.yes
   const { pkg } = project
-  const pm = values.pm ?? (interactive ? await choosePackageManager(project) : project.pm)
-  const cmd = pmCommands[pm]
+  const pm = flutter ? 'flutter' : values.pm ?? (interactive ? await choosePackageManager(project) : project.pm)
+  const cmd = pmCommands[pm] ?? {}
 
   const details = await askProjectDetails({
     flags: { ...values },
@@ -136,7 +151,7 @@ export async function run(argv) {
   const { example } = details
 
   console.log(`\n  cleanstart ${version}${dryRun ? ' (dry run)' : ''}`)
-  console.log(`  ${label} · ${pm} · src: ${srcDir === '.' ? 'project root' : `${srcDir}/`}${example ? ' · with menu example' : ''}\n`)
+  console.log(`  ${label}${flutter ? '' : ` · ${pm}`} · src: ${srcDir === '.' ? 'project root' : `${srcDir}/`}${example ? ' · with menu example' : ''}\n`)
 
   const vars = {
     next: framework === 'next',
@@ -156,6 +171,7 @@ export async function run(argv) {
     projectName: details.name,
     projectNameJs: jsString(details.name),
     description: details.description,
+    projectNameDart: dartString(details.name),
     descriptionJs: jsString(details.description || 'One or two sentences about what this site is and who it is for.'),
     hasDescription: Boolean(details.description),
     siteUrl: details.url,
@@ -164,6 +180,12 @@ export async function run(argv) {
     primaryDark: lighten(details.color),
     primaryForeground: readableOn(details.color),
     primaryForegroundDark: readableOn(lighten(details.color)),
+    // Newer Flutter projects get Material from its own package; importing both gives clashing types.
+    material: project.pubspec?.deps.has('material_ui') ? 'package:material_ui/material_ui.dart' : 'package:flutter/material.dart',
+    primaryDart: dartColor(details.color),
+    primaryDarkDart: dartColor(lighten(details.color)),
+    primaryForegroundDart: dartColor(readableOn(details.color)),
+    primaryForegroundDarkDart: dartColor(readableOn(lighten(details.color))),
     framework: label,
     run: cmd.run,
     exec: cmd.exec,
@@ -174,7 +196,8 @@ export async function run(argv) {
     alias: srcDir === '.' ? './*' : `./${srcDir}/*`,
     // Next.js, Expo and NestJS resolve @/ already; TanStack Start uses the #/ subpath import.
     // Node rejects #/ at runtime, so the APIs use tsconfig paths, rewritten at build time.
-    importPrefix: framework === 'tanstack' ? '#/' : '@/',
+    // Dart has no aliases; its own package: URI does the same job.
+    importPrefix: flutter ? `package:${project.pubspec.name}/` : framework === 'tanstack' ? '#/' : '@/',
     devScript: { expo: 'web', nest: 'start:dev' }[framework] ?? 'dev',
     devPort: platform === 'native' ? 8081 : 3000,
     formatScript:
@@ -189,10 +212,12 @@ export async function run(argv) {
   for (const layer of layersFor(framework, example)) {
     const copy = (from, to) =>
       copyTemplates({ from: path.join(templates, layer, from), to, cwd, vars, force: values.force, dryRun, report })
-    copy('src', srcDir)
+    copy(flutter ? 'lib' : 'src', srcDir)
     copy('root', '.')
     if (appDir) copy('app', appDir)
   }
+
+  if (flutter) return finishFlutter({ cwd, vars, example, dryRun, report, noInstall: values['no-install'], pubspec: project.pubspec })
 
   const pkgFile = path.join(cwd, 'package.json')
   if (patchPackageJson(pkg, vars)) {
@@ -400,6 +425,58 @@ function checkExpress({ cwd, pkg, project, dryRun, report }) {
   if (pkg.scripts?.start && pkg.scripts.start !== 'node dist/server.js') {
     report.manual.push(`Your start script runs "${pkg.scripts.start}"; point it at node dist/server.js once you have moved over.`)
   }
+}
+
+// Flutter has no package.json or tsconfig, so its wiring, install and next steps are separate.
+function finishFlutter({ cwd, vars, example, dryRun, report, noInstall, pubspec }) {
+  const mainFile = path.join(cwd, 'lib/main.dart')
+  const hasMain = fs.existsSync(mainFile)
+  const scope = hasMain ? patchFlutterScope(mainFile, vars.importPrefix, dryRun) : 'manual'
+  if (scope === 'patched') report.updated.push('lib/main.dart (AppScope)')
+  else if (scope === 'manual') {
+    report.manual.push(
+      `Wrap the widget passed to runApp() with AppScope from '${vars.importPrefix}integrations/riverpod/app_scope.dart' (it replaces any ProviderScope there).`,
+    )
+  }
+  const app = hasMain ? patchFlutterApp(mainFile, vars.importPrefix, dryRun) : 'manual'
+  if (app === 'patched') report.updated.push('lib/main.dart (app name, theme, routes)')
+  else if (app === 'manual') {
+    report.manual.push('Give MaterialApp title: appName, theme: AppTheme.light, darkTheme: AppTheme.dark and routes: appRoutes.')
+  }
+
+  const lints = patchAnalysisOptions(path.join(cwd, 'analysis_options.yaml'), dryRun)
+  if (lints === 'patched') report.updated.push('analysis_options.yaml (lint rules)')
+  else if (lints === 'manual') report.manual.push('Turn on always_use_package_imports and prefer_single_quotes in analysis_options.yaml.')
+
+  if (patchAndroidManifest(path.join(cwd, 'android/app/src/main/AndroidManifest.xml'), dryRun)) {
+    report.updated.push('android/app/src/main/AndroidManifest.xml (INTERNET permission)')
+  }
+  const entitlements = ['DebugProfile', 'Release'].map((name) => `macos/Runner/${name}.entitlements`)
+  const blocked = entitlements.filter((rel) => {
+    const file = path.join(cwd, rel)
+    return fs.existsSync(file) && !fs.readFileSync(file, 'utf8').includes('com.apple.security.network.client')
+  })
+  if (blocked.length) report.manual.push(`For API calls on macOS, add com.apple.security.network.client to ${blocked.join(' and ')}.`)
+
+  printReport(report)
+
+  const packages = deps.flutter.filter((dep) => !pubspec.deps.has(dep.split(':')[0]))
+  if (noInstall || dryRun) {
+    if (packages.length) console.log(`  Packages to install: flutter pub add ${packages.join(' ')}`)
+  } else install('flutter', ['pub', 'add'], packages, cwd)
+
+  const steps = [
+    'Set the app icon, splash screen and display name for each platform.',
+    'Fine-tune the brand palette in lib/constants/tokens.dart.',
+    ...(example
+      ? [
+          "Open the '/menu' route to see the example slice: model → data → query provider → screen → widgets.",
+          'Read CLAUDE.md, then copy the menu slice for your first real domain and delete the example.',
+        ]
+      : ['Read CLAUDE.md, then build your first domain: model → data → query provider → screen → widgets.']),
+    'Check everything: dart format . && flutter analyze && flutter test',
+  ]
+  console.log(`\n  Next steps\n${steps.map((step, i) => `    ${i + 1}. ${step}`).join('\n')}\n`)
 }
 
 function install(bin, args, packages, cwd) {

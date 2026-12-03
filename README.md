@@ -1,12 +1,12 @@
 # @devjoemedia/cleanstart
 
-Add a clean, CMS-ready structure to a new **Next.js**, **TanStack Start** or **Expo (React Native)** app, or a **NestJS** or **Express** API, with one command.
+Add a clean, CMS-ready structure to a new **Next.js**, **TanStack Start**, **Expo (React Native)** or **Flutter** app, or a **NestJS** or **Express** API, with one command.
 
 ```bash
 npx @devjoemedia/cleanstart
 ```
 
-Run it inside a freshly created project. It detects the framework, asks which package manager to use (the detected one is the default), picks the matching template, writes the files into the right folders, updates your config and installs what's needed. If it can't tell which framework the project uses, it asks you (or pass `--framework`).
+Run it inside a freshly created project. It detects the framework, asks which package manager to use (the detected one is the default; Flutter skips this question), picks the matching template, writes the files into the right folders, updates your config and installs what's needed. If it can't tell which framework the project uses, it asks you (or pass `--framework`).
 
 Only the files your framework uses are added, and `CLAUDE.md` and `docs/00-setup.md` describe exactly what was installed. You don't have to rename or delete anything afterwards.
 
@@ -39,6 +39,37 @@ It also:
 - **TanStack Start:** uses the router's existing Query integration and adds brand tokens to `styles.css`
 - **Expo:** wraps the navigator in `app/_layout.tsx` with a `QueryProvider` that refetches when the app returns to the foreground, adds a light/dark token palette with a `useColors()` hook, and adds Prettier
 - installs what's missing: `@tanstack/react-query`, plus `clsx`, `tailwind-merge` and `lucide-react` on web, or `lucide-react-native` and `react-native-svg` on Expo (through `expo install`, so versions match your SDK)
+
+### Flutter
+
+```
+lib/
+├── screens/  routes/              one file per screen; app_routes.dart lists the named routes
+├── widgets/
+│   ├── common/app_icon.dart       icon name → Material icon
+│   └── layout/  ui/
+├── content/  data/  models/       typed copy, mock records and shapes (empty, ready for your first domain)
+├── providers/queries/ mutations/  Riverpod providers
+├── core/                          errors, http_client
+├── constants/                     app name, cache time, env, feature flags, tokens
+├── theme/app_theme.dart           light and dark Material theme, built from the tokens
+├── integrations/riverpod/         AppScope (the one ProviderScope), cacheFor()
+└── stores/
+CLAUDE.md                          house rules for you and your AI pair
+docs/00-setup.md                   first numbered plan
+.claude/launch.json                dev server config for Claude Code
+```
+
+It also:
+
+- wraps the root widget in `lib/main.dart` with `AppScope`
+- gives `MaterialApp` your app name, the brand theme (light and dark) and the routes, when it's still the one from `flutter create` (with or without `--empty`). If you've changed it, cleanstart tells you what to add by hand
+- imports Material from wherever your project does: the `material_ui` package in newer projects, `flutter/material.dart` in older ones
+- uses your own `package:` imports, and turns on the `always_use_package_imports` and `prefer_single_quotes` lints
+- adds the `INTERNET` permission to the main Android manifest, which release builds need for API calls. On macOS it tells you which entitlement to add
+- installs `flutter_riverpod` and `http` with `flutter pub add`
+
+Set the API address and feature flags when you run or build: `flutter run --dart-define=API_URL=https://api.example.com --dart-define=FEATURES=newsletter`.
 
 ### APIs (NestJS, Express)
 
@@ -94,11 +125,11 @@ When you run it at a terminal, cleanstart asks a few questions and writes the an
 
 | Answer | Where it goes |
 | --- | --- |
-| Project name | `CLAUDE.md`, `constants/site.ts` (web), `app.json` name (Expo) |
+| Project name | `CLAUDE.md`, `constants/site.ts` (web), `app.json` name (Expo), `constants/app.dart` (Flutter) |
 | Description | `CLAUDE.md`, `docs/00-setup.md`, `constants/site.ts` (web) |
-| Site URL | `constants/site.ts` (web only, not asked on Expo or the APIs) |
+| Site URL | `constants/site.ts` (web only, not asked on Expo, Flutter or the APIs) |
 | Author | `@author` in file headers |
-| Brand colour | `--primary` in the stylesheet (web) or the light and dark palette in `constants/tokens.ts` (Expo), with a readable foreground colour picked for you. Not asked on the APIs |
+| Brand colour | `--primary` in the stylesheet (web) or the light and dark palette in `constants/tokens.ts` (Expo) or `constants/tokens.dart` (Flutter), with a readable foreground colour picked for you. Not asked on the APIs |
 
 Before the details, it asks which package manager to use, with the one it detected (from the lockfile, or the one you ran `npx`/`pnpm dlx`/`bunx` with) as the default. Pick a different one and it reminds you to delete the old lockfile.
 
@@ -113,6 +144,7 @@ npx @devjoemedia/cleanstart --name "Joe's Café" --url joescafe.com --color 1e40
 Pass `--example` to also add a menu example: one full vertical slice. Copy it for your first real domain, then delete it. Without the flag, nothing menu-related is added.
 
 - **Front ends:** type → data → query hook → page or screen → component, with loading, empty and error states.
+- **Flutter:** model → data → query provider → screen → widgets, with loading, empty and error states, a `/menu` route and a widget test.
 - **NestJS:** type → data → service → controller → module, with a `MenuQueryDto`, a service spec, and `MenuModule` added to `app.module.ts`.
 - **Express:** type → data → service → controller → routes, with a zod schema, mounted at `/menu` in `routes/index.ts`.
 
@@ -132,6 +164,10 @@ cd my-app && npx @devjoemedia/cleanstart --framework tanstack
 # Expo (React Native)
 npx create-expo-app@latest my-app
 cd my-app && npx @devjoemedia/cleanstart --framework expo
+
+# Flutter
+flutter create my_app
+cd my_app && npx @devjoemedia/cleanstart --framework flutter
 
 # NestJS
 npx @nestjs/cli@latest new my-api
@@ -162,8 +198,8 @@ npx @devjoemedia/cleanstart --framework next --dry-run
 
 | Flag | What it does |
 | --- | --- |
-| `--framework next\|tanstack\|expo\|nest\|express` | Skip detection |
-| `--pm npm\|pnpm\|yarn\|bun` | Use this package manager instead of asking (the default is the one detected from the lockfile) |
+| `--framework next\|tanstack\|expo\|nest\|express\|flutter` | Skip detection |
+| `--pm npm\|pnpm\|yarn\|bun` | Use this package manager instead of asking (the default is the one detected from the lockfile). Not used on Flutter |
 | `--example` | Also add the menu example slice |
 | `--name`, `--description`, `--url`, `--author`, `--color` | Answer a question up front (`--url` and `--color` are ignored on the APIs) |
 | `-y`, `--yes` | Ask nothing; use flags and defaults |
@@ -172,7 +208,7 @@ npx @devjoemedia/cleanstart --framework next --dry-run
 | `--no-install` | Don't install packages; prints what to install instead |
 | `--cwd <dir>` | Run against another folder |
 
-Running it twice is safe: existing files are skipped, and the tokens, provider, NestJS pipe, filter and module import, and `CLAUDE.md` rules are only added once. An existing `CLAUDE.md` keeps its content and gets the rules appended below it.
+Running it twice is safe: existing files are skipped, and the tokens, provider, Flutter theme and lint rules, NestJS pipe, filter and module import, and `CLAUDE.md` rules are only added once. An existing `CLAUDE.md` keeps its content and gets the rules appended below it.
 
 ## Requirements
 
@@ -180,6 +216,7 @@ Running it twice is safe: existing files are skipped, and the tokens, provider, 
 - Next.js with the App Router, TanStack Start, or Expo with Expo Router (`app/` or `src/app/`)
 - NestJS with its entry at `src/main.ts` (NestJS 12 ESM and NestJS 11 CommonJS both work)
 - Express 5 (Express 4 works, but async errors need wrapping, and cleanstart tells you so). Plain JavaScript projects are fine, since cleanstart adds TypeScript
+- Flutter 3.29+ (Dart 3.7+) with a `lib/` folder and `flutter` on your PATH (if it isn't, pass `--no-install` and add the packages yourself). Tested on Flutter 3.50
 - Tailwind CSS v4 for the web token block (the rest works without it)
 
 Based on [A clean project setup, step by step](https://devjoemedia.com/blog/clean-project-setup).

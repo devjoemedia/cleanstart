@@ -125,3 +125,13 @@ export function readableOn(hex) {
 export function jsString(value) {
   return value.replace(/\\/g, '\\\\').replace(/'/g, "\\'")
 }
+
+// Escapes a value for a single-quoted Dart string, where $ starts an interpolation.
+export function dartString(value) {
+  return jsString(value).replace(/\$/g, '\\$')
+}
+
+// "#d2461a" → "0xFFD2461A", the form Dart's Color takes.
+export function dartColor(hex) {
+  return `0xFF${hex.slice(1).toUpperCase()}`
+}
